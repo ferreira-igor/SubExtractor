@@ -1,0 +1,347 @@
+from pathlib import Path
+from argparse import Namespace
+import subprocess
+import pytest
+from subextractor.models import SubtitleTrack
+from subextractor.extract import extract_track
+from subextractor.cli import build_parser, run
+
+
+def test_text_extraction_and_atomic_preservation(tmp_path, monkeypatch):
+    video = tmp_path / 'my film.mkv'; video.write_bytes(b'video')
+    track = SubtitleTrack(3, 'subrip', 'eng', language='en')
+    def fake_run(cmd, **kwargs):
+        out = Path(cmd[-1]); out.write_text('new subtitle')
+        return subprocess.CompletedProcess(cmd, 0, '', '')
+    monkeypatch.setattr('subextractor.extract._run', fake_run)
+    dest = tmp_path / 'my film.en.srt'; dest.write_text('old subtitle')
+    with pytest.raises(FileExistsError):
+        extract_track(video, track)
+    assert dest.read_text() == 'old subtitle'
+    out = extract_track(video, track, overwrite=True)
+    assert out.read_text() == 'new subtitle'
+
+def test_failed_extraction_keeps_old_file(tmp_path, monkeypatch):
+    video = tmp_path / 'movie.mkv'; video.write_bytes(b'video')
+    dest = tmp_path / 'movie.en.srt'; dest.write_text('previous')
+    track = SubtitleTrack(0, 'subrip', 'eng', language='en')
+    def fail(cmd, **kwargs): raise subprocess.CalledProcessError(1, cmd, stderr='failure')
+    monkeypatch.setattr('subextractor.extract._run', fail)
+    with pytest.raises(subprocess.CalledProcessError):
+        extract_track(video, track, overwrite=True)
+    assert dest.read_text() == 'previous'
+    assert not list(tmp_path.glob('.subextractor-*'))
+
+def test_pgs_and_vobsub_are_forwarded_to_ocr(tmp_path, monkeypatch):
+    video = tmp_path / 'movie.mkv'; video.write_bytes(b'video')
+    calls = []
+    def fake_run(cmd, **kwargs):
+        calls.append(cmd)
+        if cmd[0] == 'ffprobe':
+            return subprocess.CompletedProcess(cmd, 0, '{"streams":[{"index":2,"id":"0x2"}]}', '')
+        if cmd[0] == 'mkvextract':
+            Path(cmd[-1].split(':', 1)[-1]).write_bytes(b'raw')
+        else:
+            Path(cmd[-1]).write_bytes(b'raw')
+        return subprocess.CompletedProcess(cmd, 0, '', '')
+    def fake_ocr(raw, tempdir, lang, reporter=None):
+        out = tempdir / 'ocr.srt'; out.write_text('1\n00:00:00,000 --> 00:00:01,000\nhello\n')
+        return out
+    monkeypatch.setattr('subextractor.extract._run', fake_run)
+    monkeypatch.setattr('subextractor.extract._ocr_with_pgsrip', fake_ocr)
+    for codec in ('hdmv_pgs_subtitle', 'dvd_subtitle'):
+        track = SubtitleTrack(2, codec, 'eng', language='en', image_based=True, mkv_track_id=2)
+        result = extract_track(video, track, overwrite=True)
+        assert result.exists()
+    assert sum(1 for c in calls if c[0] == 'mkvextract') == 2
+    assert sum(1 for c in calls if c[0] == 'mkvextract') == 2
+
+def test_dry_run_does_not_create_files(tmp_path, monkeypatch):
+    video = tmp_path / 'movie.mkv'; video.write_bytes(b'video')
+    track = SubtitleTrack(0, 'subrip', 'eng', language='en')
+    monkeypatch.setattr('subextractor.cli.probe_video', lambda *a: [track])
+    args = build_parser().parse_args([str(video), '--dry-run'])
+    summary = run(args)
+    assert summary.skipped == 1
+    assert not (tmp_path / 'movie.en.srt').exists()
+
+def test_error_counts_and_exit_code(tmp_path, monkeypatch):
+    from subextractor.cli import main
+    video = tmp_path / 'movie.mkv'; video.write_bytes(b'video')
+    monkeypatch.setattr('subextractor.cli.shutil.which', lambda x: '/bin/' + x)
+    monkeypatch.setattr('subextractor.cli.probe_video', lambda *a: (_ for _ in ()).throw(RuntimeError('probe failed')))
+    assert main([str(video)]) == 1
+
+def test_synthetic_ffmpeg_text_roundtrip(tmp_path):
+    import shutil
+    if not shutil.which('ffmpeg') or not shutil.which('ffprobe'):
+        pytest.skip('FFmpeg/FFprobe are not available')
+    video = tmp_path / 'sample with spaces.mkv'
+    subs = tmp_path / 'captions.srt'
+    subs.write_text('1\n00:00:00,000 --> 00:00:01,000\nsynthetic caption\n', encoding='utf-8')
+    made = subprocess.run(['ffmpeg', '-v', 'error', '-f', 'lavfi', '-i', 'color=c=black:s=160x90:d=1',
+                           '-i', str(subs), '-c:v', 'mpeg4', '-c:s', 'srt', '-shortest', str(video)],
+                          capture_output=True, text=True)
+    if made.returncode:
+        pytest.skip('FFmpeg has no suitable encoder/container: ' + made.stderr[-300:])
+    from subextractor.probe import probe_video
+    from subextractor.selection import select_tracks, Filters
+    tracks = probe_video(video)
+    chosen = select_tracks(tracks, Filters(languages=None, unknown_language='extract'))
+    # The synthetic SRT track has no language metadata; use unknown-language extraction.
+    assert len(chosen) == 1
+    result = extract_track(video, chosen[0])
+    assert result.read_text(encoding='utf-8').find('synthetic caption') >= 0
+
+
+def test_mkvtoolnix_is_primary_for_text_and_ffmpeg_is_fallback(tmp_path, monkeypatch):
+    from subextractor.extract import extract_track
+    video = tmp_path / "movie.mkv"; video.write_bytes(b"video")
+    track = SubtitleTrack(4, "subrip", "eng", language="en", mkv_track_id=9)
+    calls = []
+    def fake_run(cmd, **kwargs):
+        calls.append(cmd)
+        if cmd[0] == "mkvextract":
+            Path(cmd[-1].split(":", 1)[1]).write_text("mkv subtitle")
+        elif cmd[0] == "ffmpeg":
+            Path(cmd[-1]).write_text("ffmpeg subtitle")
+        return subprocess.CompletedProcess(cmd, 0, "", "")
+    monkeypatch.setattr("subextractor.extract._run", fake_run)
+    result = extract_track(video, track, overwrite=True)
+    assert result.read_text() == "mkv subtitle"
+    assert [c[0] for c in calls] == ["mkvextract"]
+
+    calls.clear()
+    def failing_mkv(cmd, **kwargs):
+        calls.append(cmd)
+        if cmd[0] == "mkvextract":
+            raise subprocess.CalledProcessError(1, cmd, stderr="unsupported")
+        Path(cmd[-1]).write_text("ffmpeg fallback")
+        return subprocess.CompletedProcess(cmd, 0, "", "")
+    monkeypatch.setattr("subextractor.extract._run", failing_mkv)
+    result = extract_track(video, track, overwrite=True)
+    assert result.read_text() == "ffmpeg fallback"
+    assert [c[0] for c in calls] == ["mkvextract", "ffmpeg"]
+
+
+def test_mkvmerge_is_primary_source_for_matroska_metadata(tmp_path, monkeypatch):
+    from subextractor.probe import probe_video
+    video = tmp_path / "movie.mkv"; video.write_bytes(b"video")
+    calls = []
+    def fake_run(cmd, **kwargs):
+        calls.append(cmd)
+        if cmd[0] == "mkvmerge":
+            return subprocess.CompletedProcess(cmd, 0, '{"tracks":[{"id":24,"type":"subtitles","codec":"SubRip/SRT","properties":{"language":"por","language_ietf":"pt-BR","track_name":"Brasil","default_track":true}}]}', "")
+        return subprocess.CompletedProcess(cmd, 0, '{"streams":[{"index":23,"codec_type":"subtitle","codec_name":"subrip","tags":{"language":"por"},"disposition":{"default":0}}]}', "")
+    monkeypatch.setattr("subextractor.probe.subprocess.run", fake_run)
+    tracks = probe_video(video)
+    assert calls[0][0:2] == ["mkvmerge", "-J"]
+    assert tracks[0].mkv_track_id == 24
+    assert tracks[0].stream_index == 23
+    assert tracks[0].language == "pt-BR"
+    assert tracks[0].title == "Brasil"
+    assert tracks[0].default is True
+
+
+def test_probe_matches_matroska_tracks_by_metadata_not_position(tmp_path, monkeypatch):
+    from subextractor.probe import probe_video
+
+    video = tmp_path / "movie.mkv"
+    video.write_bytes(b"video")
+
+    def fake_run(cmd, **kwargs):
+        if cmd[0] == "mkvmerge":
+            return subprocess.CompletedProcess(
+                cmd, 0,
+                '{"tracks":['
+                '{"id":4,"type":"subtitles","codec":"SubRip/SRT","properties":{"language":"eng","track_name":"English"}},'
+                '{"id":9,"type":"subtitles","codec":"SubRip/SRT","properties":{"language":"por","track_name":"Portuguese"}}'
+                ']}', "")
+        return subprocess.CompletedProcess(
+            cmd, 0,
+            '{"streams":['
+            '{"index":12,"codec_type":"subtitle","codec_name":"subrip","tags":{"language":"por","title":"Portuguese"}},'
+            '{"index":15,"codec_type":"subtitle","codec_name":"subrip","tags":{"language":"eng","title":"English"}}'
+            ']}', "")
+
+    monkeypatch.setattr("subextractor.probe.subprocess.run", fake_run)
+    tracks = probe_video(video)
+
+    assert [track.mkv_track_id for track in tracks] == [4, 9]
+    assert [track.stream_index for track in tracks] == [15, 12]
+
+
+def test_probe_leaves_ambiguous_mkv_stream_unmapped_when_counts_differ(tmp_path, monkeypatch):
+    from subextractor.probe import probe_video
+
+    video = tmp_path / "movie.mkv"
+    video.write_bytes(b"video")
+
+    def fake_run(cmd, **kwargs):
+        if cmd[0] == "mkvmerge":
+            return subprocess.CompletedProcess(
+                cmd, 0,
+                '{"tracks":['
+                '{"id":4,"type":"subtitles","codec":"SubRip/SRT","properties":{"language":"eng"}},'
+                '{"id":9,"type":"subtitles","codec":"SubRip/SRT","properties":{"language":"eng"}}'
+                ']}', "")
+        return subprocess.CompletedProcess(
+            cmd, 0,
+            '{"streams":[{"index":12,"codec_type":"subtitle","codec_name":"subrip","tags":{"language":"eng"}}]}',
+            "")
+
+    monkeypatch.setattr("subextractor.probe.subprocess.run", fake_run)
+    tracks = probe_video(video)
+
+    assert [track.stream_index for track in tracks] == [None, None]
+    assert [track.mkv_track_id for track in tracks] == [4, 9]
+
+
+def test_probe_maps_unique_mkv_stream_when_track_counts_differ(tmp_path, monkeypatch):
+    from subextractor.probe import probe_video
+
+    video = tmp_path / "movie.mkv"
+    video.write_bytes(b"video")
+
+    def fake_run(cmd, **kwargs):
+        if cmd[0] == "mkvmerge":
+            return subprocess.CompletedProcess(
+                cmd, 0,
+                '{"tracks":['
+                '{"id":4,"type":"subtitles","codec":"SubRip/SRT","properties":{"language":"eng","track_name":"English"}},'
+                '{"id":9,"type":"subtitles","codec":"SubRip/SRT","properties":{"language":"por","track_name":"Portuguese"}}'
+                ']}', "")
+        return subprocess.CompletedProcess(
+            cmd, 0,
+            '{"streams":[{"index":12,"codec_type":"subtitle","codec_name":"subrip",'
+            '"tags":{"language":"por","title":"Portuguese"}}]}', "")
+
+    monkeypatch.setattr("subextractor.probe.subprocess.run", fake_run)
+    tracks = probe_video(video)
+
+    assert [track.stream_index for track in tracks] == [None, 12]
+    assert [track.mkv_track_id for track in tracks] == [4, 9]
+
+
+def test_mkv_fallback_does_not_guess_stream_index(tmp_path, monkeypatch):
+    video = tmp_path / "movie.mkv"
+    video.write_bytes(b"video")
+    track = SubtitleTrack(None, "subrip", "eng", language="en", mkv_track_id=4)
+    calls = []
+
+    def fake_run(cmd, **kwargs):
+        calls.append(cmd[0])
+        raise subprocess.CalledProcessError(1, cmd, stderr="extract failed")
+
+    monkeypatch.setattr("subextractor.extract._run", fake_run)
+
+    with pytest.raises(RuntimeError, match="FFprobe stream index unavailable"):
+        extract_track(video, track)
+
+    assert calls == ["mkvextract"]
+
+
+def test_probe_preserves_container_language_ietf_and_title(tmp_path, monkeypatch):
+    from subextractor.probe import probe_video
+    video = tmp_path / "movie.mkv"
+    video.write_bytes(b"video")
+    def fake_run(cmd, **kwargs):
+        if cmd[0] == "mkvmerge":
+            return subprocess.CompletedProcess(
+                cmd, 0,
+                '{"tracks":[{"id":7,"type":"subtitles","codec":"SubRip/SRT",'
+                '"properties":{"language":"por","language_ietf":"pt-BR",'
+                '"track_name":"Brazilian[BR]"}}]}', "")
+        return subprocess.CompletedProcess(
+            cmd, 0,
+            '{"streams":[{"index":4,"codec_type":"subtitle","codec_name":"subrip"}]}', "")
+    monkeypatch.setattr("subextractor.probe.subprocess.run", fake_run)
+    track = probe_video(video)[0]
+    assert track.language_raw == "por"
+    assert track.language_ietf == "pt-BR"
+    assert track.language == "pt-BR"
+    assert track.title == "Brazilian[BR]"
+
+
+def test_logs_include_original_title_and_media_language(tmp_path, monkeypatch, caplog):
+    import logging
+    video = tmp_path / "movie.mkv"
+    video.write_bytes(b"video")
+    track = SubtitleTrack(
+        4, "subrip", "por", "Brazilian[BR]", language="pt-BR",
+        language_ietf="pt-BR", mkv_track_id=7)
+    monkeypatch.setattr("subextractor.cli.probe_video", lambda *a: [track])
+    args = build_parser().parse_args([str(video), "--dry-run"])
+    with caplog.at_level(logging.INFO, logger="subextractor"):
+        run(args)
+    log = "\n".join(record.getMessage() for record in caplog.records)
+    assert "Container language : por" in log
+    assert "IETF language      : pt-BR" in log
+    assert "Language used   : pt-BR" in log
+    assert "Title            : 'Brazilian[BR]'" in log
+
+
+def test_pgsrip_uses_its_output_path_and_base_language_for_vobsub(tmp_path, monkeypatch):
+    import sys
+    import types
+    from pathlib import Path
+    from subextractor.extract import _ocr_with_pgsrip
+
+    source = tmp_path / "source.pt-BR.idx"
+    source.write_text("idx")
+    expected = tmp_path / "source.pt.srt"
+    seen_languages = []
+
+    class FakeLanguage:
+        @classmethod
+        def fromietf(cls, value):
+            seen_languages.append(value)
+            return value
+
+        def __new__(cls, value):
+            seen_languages.append(value)
+            return value
+
+    class FakeOptions:
+        def __init__(self, languages, force):
+            self.languages = languages
+            self.force = force
+
+    class FakeSubtitle:
+        track = types.SimpleNamespace(id=0)
+
+        def output_path(self, writer):
+            return expected
+
+    subtitle = FakeSubtitle()
+    media = types.SimpleNamespace(subtitles=lambda options: [subtitle])
+    scanned = types.SimpleNamespace(media=[media])
+
+    pgsrip = types.ModuleType("pgsrip")
+    pgsrip.Options = FakeOptions
+    pgsrip.pending = lambda items, options: items
+    pgsrip.prepare = lambda *args, **kwargs: None
+    pgsrip.scan = lambda *args, **kwargs: scanned
+
+    def fake_rip(item, options):
+        expected.write_text("subtitle")
+        return True
+
+    pgsrip.rip = fake_rip
+    writers = types.ModuleType("pgsrip.writers")
+    writers.__path__ = []
+    srt_module = types.ModuleType("pgsrip.writers.srt")
+    srt_module.SrtWriter = type("SrtWriter", (), {})
+    babelfish = types.ModuleType("babelfish")
+    babelfish.Language = FakeLanguage
+
+    monkeypatch.setitem(sys.modules, "pgsrip", pgsrip)
+    monkeypatch.setitem(sys.modules, "pgsrip.writers", writers)
+    monkeypatch.setitem(sys.modules, "pgsrip.writers.srt", srt_module)
+    monkeypatch.setitem(sys.modules, "babelfish", babelfish)
+
+    result = _ocr_with_pgsrip(source, tmp_path, "pt-BR")
+    assert result == expected
+    assert result.read_text() == "subtitle"
+    assert "pt" in seen_languages
+    assert "pt-BR" not in seen_languages

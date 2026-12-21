@@ -1,0 +1,27 @@
+# Ignore everything unless explicitly included below.
+/*
+
+!/.gitignore
+!/.dockerignore
+!/.env.example
+!/CHANGELOG.md
+!/Dockerfile
+!/LICENSE
+!/README.md
+!/compose.yaml
+!/pyproject.toml
+!/requirements.txt
+
+!/.github/
+/.github/*
+!/.github/workflows/
+/.github/workflows/*
+!/.github/workflows/docker-publish.yml
+
+!/subextractor/
+/subextractor/*
+!/subextractor/*.py
+
+!/tests/
+/tests/*
+!/tests/*.py

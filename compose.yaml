@@ -1,0 +1,26 @@
+services:
+  subextractor:
+    container_name: subextractor
+    init: true
+    build:
+      context: .
+      dockerfile: Dockerfile
+    image: subextractor:latest
+    user: ${PUID:-1000}:${PGID:-1000}
+    restart: unless-stopped
+    volumes:
+      - ${MEDIA_PATH:-/media}:/media
+    environment:
+      TZ: ${TZ:-America/Sao_Paulo}
+      RUN_ON_START: ${RUN_ON_START:-true}
+      CRON_SCHEDULE: ${CRON_SCHEDULE:-0 3 * * *}
+      SUBEXTRACTOR_LANGUAGES: ${SUBEXTRACTOR_LANGUAGES:-en,pt,pt-BR}
+      SUBEXTRACTOR_INCLUDE_FORCED: ${SUBEXTRACTOR_INCLUDE_FORCED:-false}
+      SUBEXTRACTOR_INCLUDE_SDH: ${SUBEXTRACTOR_INCLUDE_SDH:-false}
+      SUBEXTRACTOR_EXCLUDE_IMAGE: ${SUBEXTRACTOR_EXCLUDE_IMAGE:-false}
+      SUBEXTRACTOR_EXCLUDE_COMMENTARY: ${SUBEXTRACTOR_EXCLUDE_COMMENTARY:-true}
+      SUBEXTRACTOR_EXCLUDE_SIGNS: ${SUBEXTRACTOR_EXCLUDE_SIGNS:-true}
+      SUBEXTRACTOR_UNKNOWN_LANGUAGE: ${SUBEXTRACTOR_UNKNOWN_LANGUAGE:-ignore}
+      SUBEXTRACTOR_OVERWRITE: ${SUBEXTRACTOR_OVERWRITE:-false}
+      SUBEXTRACTOR_DRY_RUN: ${SUBEXTRACTOR_DRY_RUN:-false}
+      SUBEXTRACTOR_LOG_LEVEL: ${SUBEXTRACTOR_LOG_LEVEL:-INFO}
