@@ -18,10 +18,24 @@ ALIASES = {
     "srp": "sr", "bul": "bg", "und": None, "unk": None, "unknown": None,
 }
 
-REGION_PATTERNS = [
-    (re.compile(r"\b(?:brazilian|brasil|brasileir[oa]|pt[-_ ]?br)\b", re.I), "pt-BR"),
-    (re.compile(r"\b(?:portugal|european portuguese|pt[-_ ]?pt)\b", re.I), "pt-PT"),
-]
+REGION_PATTERNS = {
+    "pt": (
+        (re.compile(r"\b(?:brazilian|brazil|brasil|brasileir[oa]|pt[-_ ]?br)\b|\[\s*br\s*\]", re.I), "pt-BR"),
+        (re.compile(r"\b(?:portugal|european|pt[-_ ]?pt)\b|\[\s*pt\s*\]", re.I), "pt-PT"),
+    ),
+    "en": (
+        (re.compile(r"\b(?:united states|american)\b", re.I), "en-US"),
+        (re.compile(r"\b(?:united kingdom|british)\b", re.I), "en-GB"),
+    ),
+    "es": (
+        (re.compile(r"\blatin america\b", re.I), "es-419"),
+        (re.compile(r"\b(?:spain|españa)\b", re.I), "es-ES"),
+    ),
+    "fr": (
+        (re.compile(r"\b(?:canada|canadian)\b", re.I), "fr-CA"),
+        (re.compile(r"\bfrance\b", re.I), "fr-FR"),
+    ),
+}
 
 def normalize_language(raw: str | None, title: str = "") -> str | None:
     if not raw or raw.lower() in {"und", "unk", "unknown", "none"}:
@@ -32,13 +46,26 @@ def normalize_language(raw: str | None, title: str = "") -> str | None:
         normalized = ALIASES[low]
     else:
         parts = value.split("-")
-        normalized = parts[0].lower()
-        if len(parts) > 1 and len(parts[1]) in (2, 3):
-            normalized += "-" + parts[1].upper()
-    if normalized == "pt":
-        for pattern, region in REGION_PATTERNS:
-            if pattern.search(title):
-                return region
+        primary = parts[0].lower()
+        base = ALIASES.get(primary, primary)
+        if base is None:
+            return None
+        subtags = [base]
+        index = 1
+        if index < len(parts) and len(parts[index]) == 4 and parts[index].isalpha():
+            subtags.append(parts[index].title())
+            index += 1
+        if index < len(parts) and (
+            (len(parts[index]) == 2 and parts[index].isalpha())
+            or (len(parts[index]) == 3 and parts[index].isdigit())
+        ):
+            subtags.append(parts[index].upper())
+            index += 1
+        subtags.extend(part.lower() for part in parts[index:])
+        normalized = "-".join(subtags)
+    regions = {region for pattern, region in REGION_PATTERNS.get(normalized, ()) if pattern.search(title)}
+    if len(regions) == 1:
+        return regions.pop()
     return normalized
 
 def parse_language_list(value: str | None) -> list[str] | None:

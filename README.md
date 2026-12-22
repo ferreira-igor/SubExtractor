@@ -76,7 +76,7 @@ SUBEXTRACTOR_LANGUAGES=en,pt-BR SUBEXTRACTOR_INCLUDE_SDH=false subextractor ./me
 
 ## Track selection
 
-The application normalizes ISO language codes (for example, `eng` → `en` and `por` → `pt`) while preserving regional variants (`pt-BR`, `pt-PT`). For a generic `pt` track, unambiguous title terms such as `Brazilian`, `Brasil`, or `Portugal` may be used to infer the region.
+The application normalizes ISO language codes (for example, `eng` → `en` and `por` → `pt`) while preserving regional variants (`pt-BR`, `pt-PT`). For generic language tags, unambiguous title hints can identify Portuguese (`Brazil`, `[BR]`, `Portugal`), English (`United States`, `United Kingdom`), Spanish (`Latin America`, `Spain`), and French (`Canada`, `France`) regions. An explicit regional tag takes precedence; conflicting title hints leave the language generic.
 
 After applying the configured filters, SubExtractor selects one track per normalized language using this priority order:
 
