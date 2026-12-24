@@ -5,7 +5,7 @@ import logging
 import os
 import signal
 import sys
-import threading
+import time
 from datetime import datetime, timedelta
 from pathlib import Path
 from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
@@ -14,7 +14,11 @@ from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 from .cli import main as run_cli
 
 LOG = logging.getLogger("subextractor.scheduler")
-STOP = threading.Event()
+_stopping = False
+
+
+class _StopRequested(BaseException):
+    pass
 
 
 def _env_bool(name: str, default: bool) -> bool:
@@ -141,54 +145,53 @@ def execute_scan(reason: str) -> int:
         result = 1
 
     if result == 0:
-        LOG.info("Scan completed (%s).", reason)
+        LOG.info("Scan finished (%s).", reason)
     else:
         LOG.error("Scan finished with exit code %s (%s).", result, reason)
     return result
 
 
 def _stop(signum, _frame) -> None:
-    LOG.info("Received signal %s; shutting down scheduler...", signum)
-    STOP.set()
+    global _stopping
+    if not _stopping:
+        _stopping = True
+        raise _StopRequested
 
 
 def main() -> int:
+    global _stopping
+    _stopping = False
     logging.basicConfig(
         level=os.getenv("SUBEXTRACTOR_LOG_LEVEL", "INFO").upper(),
         format="%(asctime)s | %(levelname)-7s | %(message)s",
         datefmt="%Y-%m-%d %H:%M:%S",
         stream=sys.stdout,
     )
-    signal.signal(signal.SIGTERM, _stop)
-    signal.signal(signal.SIGINT, _stop)
-
-    schedule = os.getenv("CRON_SCHEDULE", "0 */6 * * *").strip()
-    timezone = _timezone()
-    # Validate the expression before startup so invalid schedules fail fast.
-    upcoming = next_run(schedule, datetime.now(timezone))
-
-    LOG.info("SubExtractor Scheduler started.")
-    LOG.info("Watched directory: /media")
-    LOG.info("Schedule: %s (time zone: %s)", schedule, timezone.key)
-    LOG.info("Run on startup: %s", _env_bool("RUN_ON_START", True))
-
-    if _env_bool("RUN_ON_START", True) and not STOP.is_set():
-        execute_scan("startup")
+    try:
+        signal.signal(signal.SIGTERM, _stop)
+        signal.signal(signal.SIGINT, _stop)
+        schedule = os.getenv("CRON_SCHEDULE", "0 */6 * * *").strip()
+        timezone = _timezone()
         upcoming = next_run(schedule, datetime.now(timezone))
 
-    while not STOP.is_set():
-        now = datetime.now(timezone)
-        wait_seconds = max(0.0, (upcoming - now).total_seconds())
-        if STOP.wait(wait_seconds):
-            break
-        if STOP.is_set():
-            break
+        LOG.info("SubExtractor Scheduler started.")
+        LOG.info("Watched directory: /media")
+        LOG.info("Schedule: %s (time zone: %s)", schedule, timezone.key)
+        LOG.info("Run on startup: %s", _env_bool("RUN_ON_START", True))
 
-        execute_scan("scheduled run")
-        # Calculate the next occurrence after the scan: runs never overlap and
-        # missed runs are not replayed while a scan is in progress.
-        upcoming = next_run(schedule, datetime.now(timezone))
-        LOG.info("Next scan: %s", upcoming.isoformat())
+        if _env_bool("RUN_ON_START", True):
+            execute_scan("startup")
+            upcoming = next_run(schedule, datetime.now(timezone))
+
+        while True:
+            now = datetime.now(timezone)
+            wait_seconds = max(0.0, (upcoming - now).total_seconds())
+            time.sleep(wait_seconds)
+            execute_scan("scheduled run")
+            upcoming = next_run(schedule, datetime.now(timezone))
+            LOG.info("Next scan: %s", upcoming.isoformat())
+    except _StopRequested:
+        LOG.info("Stop requested; interrupting the current scan.")
 
     LOG.info("Scheduler stopped.")
     return 0

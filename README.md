@@ -124,7 +124,9 @@ Log messages include timestamps, severity levels, per-video and per-track sectio
 
 A sidecar is identified by the video's base name, language, and flags, regardless of its extension. For example, `Movie.pt-BR.ass` prevents another ordinary `pt-BR` sidecar from being created as SRT. When a generic language such as `pt` is configured, an existing sidecar in any regional variant of that language (such as `pt-BR` or `pt-PT`) also satisfies it. `sdh` and `forced` are treated as distinct identities. `--overwrite` bypasses the existing-file check and atomically replaces the output for the current track.
 
-Output is first written to a temporary directory on the same filesystem as the video. It is moved atomically to its destination only after extraction succeeds and a non-empty output file is validated. If extraction fails, any previous output remains intact and temporary files are removed.
+Extraction and OCR use the system temporary directory (inside the container when running with Docker). After a non-empty result is validated, it is copied to a temporary file next to the video and atomically moved to its final name. If extraction or copying fails, any previous output remains intact and temporary files are removed. A sudden process or host termination during the final copy can leave that temporary file behind.
+
+On SIGTERM or SIGINT the scheduler interrupts the current scan, stops its extraction or OCR processes, and cleans up temporary files before exiting. Docker must allow enough time for cleanup; SIGKILL, a forced container shutdown, or a host failure cannot be handled by the application.
 
 ## Known limitations
 
@@ -146,6 +148,8 @@ pytest
 ## Docker service with scheduled scans
 
 The container runs as a long-lived service. It can scan the media directory once at startup and then run scans according to a traditional five-field crontab expression. The video library is mounted at `/media`; extracted subtitle files are written next to their corresponding videos.
+
+Only one SubExtractor scan can run at a time in the same container, including manually started CLI scans and dry runs. A scan that finds another one running is logged and skipped rather than queued. Scheduled times missed during a scan are also skipped. The lock is local to the container; separate containers are not coordinated.
 
 ### 1. Configure the media volume
 

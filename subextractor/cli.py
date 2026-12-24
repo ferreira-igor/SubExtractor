@@ -1,11 +1,15 @@
 from __future__ import annotations
 
 import argparse
+from contextlib import contextmanager
+import errno
 import logging
 import os
 import shutil
 import sys
+import tempfile
 import time
+from collections.abc import Iterator
 from pathlib import Path
 
 from . import __version__
@@ -20,6 +24,30 @@ VIDEO_EXTENSIONS = {".mkv", ".mp4", ".avi", ".mov", ".m4v", ".webm", ".ts", ".m2
 LOG = logging.getLogger("subextractor")
 SEPARATOR = "─" * 76
 HEADER = "═" * 76
+LOCK_PATH = Path("/tmp/subextractor.lock") if os.name == "posix" else Path(tempfile.gettempdir()) / "subextractor.lock"
+
+
+@contextmanager
+def _scan_lock() -> Iterator[bool]:
+    flags = os.O_CREAT | (os.O_RDONLY if os.name == "posix" else os.O_RDWR)
+    flags |= getattr(os, "O_NOFOLLOW", 0)
+    fd = os.open(LOCK_PATH, flags, 0o666)
+    try:
+        try:
+            if os.name == "posix":
+                import fcntl
+                fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+            else:
+                import msvcrt
+                msvcrt.locking(fd, msvcrt.LK_NBLCK, 1)
+        except OSError as exc:
+            if exc.errno not in (errno.EACCES, errno.EAGAIN):
+                raise
+            yield False
+        else:
+            yield True
+    finally:
+        os.close(fd)
 
 
 def _env_bool(name: str, default: bool) -> bool:
@@ -235,6 +263,18 @@ def main(argv: list[str] | None = None) -> int:
     args = parser.parse_args(argv)
     _configure_logging(args.log_level)
 
+    try:
+        with _scan_lock() as acquired:
+            if not acquired:
+                LOG.info("Skipping scan: another SubExtractor scan is already running.")
+                return 0
+            return _run_locked(args)
+    except OSError as exc:
+        LOG.error("Unable to acquire the scan lock: %s", exc)
+        return 2
+
+
+def _run_locked(args: argparse.Namespace) -> int:
     required = [args.ffprobe] if args.dry_run else [args.ffmpeg, args.ffprobe]
     for binary in dict.fromkeys(required):
         if shutil.which(binary) is None:

@@ -2,7 +2,10 @@ from __future__ import annotations
 
 import logging
 import os
+import shutil
+import signal
 import subprocess
+import sys
 import tempfile
 from pathlib import Path
 from typing import Callable
@@ -91,6 +94,40 @@ def _ocr_with_pgsrip(
     return candidates[0]
 
 
+def _ocr_in_subprocess(
+    input_file: Path,
+    output_dir: Path,
+    language: str,
+    reporter: Callable[[str], None] | None = None,
+) -> Path:
+    env = os.environ.copy()
+    env["TMPDIR"] = str(output_dir)
+    env["SUBEXTRACTOR_LOG_LEVEL"] = logging.getLevelName(LOG.getEffectiveLevel())
+    process = subprocess.Popen(
+        [sys.executable, "-m", "subextractor.ocr_worker", str(input_file), str(output_dir), language],
+        env=env,
+        start_new_session=(os.name == "posix"),
+    )
+    try:
+        process.wait()
+    except BaseException:
+        if os.name == "posix":
+            try:
+                os.killpg(process.pid, signal.SIGKILL)
+            except ProcessLookupError:
+                pass
+        else:
+            process.kill()
+        process.wait()
+        raise
+    if process.returncode:
+        raise RuntimeError(f"OCR process failed with exit code {process.returncode}")
+    output = Path((output_dir / "ocr-result-path.txt").read_text(encoding="utf-8"))
+    if reporter:
+        reporter(f"OCR output: {output}")
+    return output
+
+
 def _ffmpeg_text_fallback(video: Path, track: SubtitleTrack, staged: Path, ffmpeg: str) -> None:
     stream_index = _ffmpeg_stream_index(track)
     codec_args = ["-c:s", "copy"] if track.codec in {"subrip", "srt", "ass", "ssa", "webvtt"} else ["-c:s", "srt"]
@@ -136,7 +173,7 @@ def extract_track(
     destination.parent.mkdir(parents=True, exist_ok=True)
 
     LOG.info("    Extracting track %s (%s)...", track.stream_index, track.codec)
-    with tempfile.TemporaryDirectory(prefix=".subextractor-", dir=str(video.parent)) as temp_name:
+    with tempfile.TemporaryDirectory(prefix="subextractor-") as temp_name:
         tempdir = Path(temp_name)
         staged = tempdir / ("result." + extension)
 
@@ -177,7 +214,7 @@ def extract_track(
                 raise RuntimeError("no subtitle data was produced for OCR")
 
             LOG.info("    Running OCR (%s)...", language)
-            ocr_output = _ocr_with_pgsrip(raw, tempdir, language, reporter)
+            ocr_output = _ocr_in_subprocess(raw, tempdir, language, reporter)
             if not ocr_output.exists() or ocr_output.stat().st_size == 0:
                 raise RuntimeError("OCR did not produce a valid SRT file")
             os.replace(ocr_output, staged)
@@ -198,7 +235,31 @@ def extract_track(
             raise RuntimeError("extraction finished without producing a valid subtitle file")
         if destination.exists() and not overwrite:
             raise FileExistsError(f"output already exists: {destination}")
-        os.replace(staged, destination)
+        temporary_output = None
+        previous_mask = None
+        try:
+            if hasattr(signal, "pthread_sigmask"):
+                previous_mask = signal.pthread_sigmask(signal.SIG_BLOCK, {signal.SIGTERM, signal.SIGINT})
+            with tempfile.NamedTemporaryFile(
+                prefix=".subextractor-", suffix=".tmp", dir=destination.parent, delete=False
+            ) as output:
+                temporary_output = Path(output.name)
+                if previous_mask is not None:
+                    signal.pthread_sigmask(signal.SIG_SETMASK, previous_mask)
+                    previous_mask = None
+                with staged.open("rb") as source:
+                    shutil.copyfileobj(source, output)
+            shutil.copymode(staged, temporary_output)
+            if destination.exists() and not overwrite:
+                raise FileExistsError(f"output already exists: {destination}")
+            os.replace(temporary_output, destination)
+        finally:
+            try:
+                if temporary_output is not None:
+                    temporary_output.unlink(missing_ok=True)
+            finally:
+                if previous_mask is not None:
+                    signal.pthread_sigmask(signal.SIG_SETMASK, previous_mask)
 
     LOG.info("    Saved file: %s", destination.name)
     return destination
