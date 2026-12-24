@@ -65,12 +65,51 @@ def test_dry_run_does_not_create_files(tmp_path, monkeypatch):
     assert summary.skipped == 1
     assert not (tmp_path / 'movie.en.srt').exists()
 
+def test_invalid_log_level_environment_defaults_to_info(monkeypatch):
+    monkeypatch.setenv('SUBEXTRACTOR_LOG_LEVEL', 'verbose')
+    args = build_parser().parse_args(['movie.mkv'])
+    assert args.log_level == 'INFO'
+
+def test_generic_language_skips_tracks_when_regional_sidecar_exists(tmp_path, monkeypatch):
+    video = tmp_path / 'movie.mkv'
+    video.write_bytes(b'video')
+    existing = tmp_path / 'movie.pt-BR.srt'
+    existing.write_text('existing subtitle')
+    tracks = [
+        SubtitleTrack(0, 'subrip', 'por', language='pt'),
+        SubtitleTrack(1, 'subrip', 'por-BR', language='pt-BR'),
+        SubtitleTrack(2, 'subrip', 'por-PT', language='pt-PT'),
+    ]
+    monkeypatch.setattr('subextractor.cli.probe_video', lambda *args: tracks)
+    args = build_parser().parse_args([str(video), '--languages', 'pt', '--dry-run'])
+
+    summary = run(args)
+
+    assert summary.skipped == 3
+    assert all(result.output == existing for result in summary.results)
+
 def test_error_counts_and_exit_code(tmp_path, monkeypatch):
     from subextractor.cli import main
     video = tmp_path / 'movie.mkv'; video.write_bytes(b'video')
     monkeypatch.setattr('subextractor.cli.shutil.which', lambda x: '/bin/' + x)
     monkeypatch.setattr('subextractor.cli.probe_video', lambda *a: (_ for _ in ()).throw(RuntimeError('probe failed')))
     assert main([str(video)]) == 1
+
+def test_mkvtoolnix_is_optional_at_startup(tmp_path, monkeypatch):
+    from subextractor.cli import main
+    video = tmp_path / 'movie.mkv'
+    video.write_bytes(b'video')
+    checked = []
+
+    def which(binary):
+        checked.append(binary)
+        return '/bin/' + binary
+
+    monkeypatch.setattr('subextractor.cli.shutil.which', which)
+    monkeypatch.setattr('subextractor.cli.probe_video', lambda *args: [])
+
+    assert main([str(video)]) == 0
+    assert checked == ['ffmpeg', 'ffprobe']
 
 def test_synthetic_ffmpeg_text_roundtrip(tmp_path):
     import shutil

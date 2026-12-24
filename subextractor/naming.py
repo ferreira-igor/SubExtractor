@@ -25,11 +25,27 @@ def sidecar_identity(path: Path, video_stem: str) -> tuple[str, bool, bool] | No
     language = tokens[0]
     return language, "sdh" in [x.lower() for x in tokens[1:]], "forced" in [x.lower() for x in tokens[1:]]
 
-def existing_sidecar(video: Path, language: str, sdh: bool, forced: bool) -> Path | None:
+def existing_sidecar(
+    video: Path,
+    language: str,
+    sdh: bool,
+    forced: bool,
+    generic_languages: set[str] | None = None,
+) -> Path | None:
+    generic_languages = {item.casefold() for item in generic_languages or set()}
+    language_base = language.split("-", 1)[0].casefold()
     for candidate in video.parent.iterdir():
         if not candidate.is_file() or candidate == video:
             continue
         identity = sidecar_identity(candidate, video.stem)
-        if identity and identity[0].casefold() == language.casefold() and identity[1:] == (sdh, forced):
+        if not identity or identity[1:] != (sdh, forced):
+            continue
+        candidate_language = identity[0].casefold()
+        same_language = candidate_language == language.casefold()
+        generic_match = (
+            language_base in generic_languages
+            and candidate_language.split("-", 1)[0] == language_base
+        )
+        if same_language or generic_match:
             return candidate
     return None

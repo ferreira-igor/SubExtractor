@@ -43,7 +43,7 @@ _WEEKDAYS = {name: number for number, name in enumerate(
 def _parse_cron_field(expression: str, minimum: int, maximum: int, names=None) -> tuple[set[int], bool]:
     """Parse wildcards, lists, ranges, and steps in a crontab field."""
     expression = expression.lower()
-    wildcard = expression == "*" or expression.startswith("*/")
+    wildcard = expression == "*"
     values: set[int] = set()
 
     def number(raw: str) -> int:

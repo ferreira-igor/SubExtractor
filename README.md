@@ -122,7 +122,7 @@ Log messages include timestamps, severity levels, per-video and per-track sectio
 
 ## Existing files and safety
 
-A sidecar is identified by the video's base name, language, and flags, regardless of its extension. For example, `Movie.pt-BR.ass` prevents another ordinary `pt-BR` sidecar from being created as SRT. `sdh` and `forced` are treated as distinct identities. `--overwrite` bypasses the existing-file check and atomically replaces the output for the current track.
+A sidecar is identified by the video's base name, language, and flags, regardless of its extension. For example, `Movie.pt-BR.ass` prevents another ordinary `pt-BR` sidecar from being created as SRT. When a generic language such as `pt` is configured, an existing sidecar in any regional variant of that language (such as `pt-BR` or `pt-PT`) also satisfies it. `sdh` and `forced` are treated as distinct identities. `--overwrite` bypasses the existing-file check and atomically replaces the output for the current track.
 
 Output is first written to a temporary directory on the same filesystem as the video. It is moved atomically to its destination only after extraction succeeds and a non-empty output file is validated. If extraction fails, any previous output remains intact and temporary files are removed.
 

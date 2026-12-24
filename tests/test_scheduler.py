@@ -27,8 +27,8 @@ def test_cron_weekday_names():
     assert next_run("0 4 * * sun", now) == datetime(2026, 12, 27, 4, 0, tzinfo=ZoneInfo("UTC"))
 
 
-def test_step_wildcard_keeps_cron_day_of_week_semantics():
+def test_step_field_and_dow_use_standard_cron_or_semantics():
     now = datetime(2026, 12, 20, 19, 42, tzinfo=ZoneInfo("UTC"))
-    # When the day-of-month field starts with *, the day-of-week field restricts execution.
+    # When both day fields are restricted, traditional cron uses OR semantics.
     result = next_run("0 4 */2 * 0", now)
-    assert result == datetime(2026, 12, 27, 4, 0, tzinfo=ZoneInfo("UTC"))
+    assert result == datetime(2026, 12, 21, 4, 0, tzinfo=ZoneInfo("UTC"))
