@@ -7,6 +7,11 @@ from subextractor.extract import extract_track
 from subextractor.cli import build_parser, run
 
 
+@pytest.fixture(autouse=True)
+def isolate_scan_lock(tmp_path, monkeypatch):
+    monkeypatch.setattr("subextractor.cli.LOCK_PATH", tmp_path / "scan.lock")
+
+
 def test_text_extraction_and_atomic_preservation(tmp_path, monkeypatch):
     video = tmp_path / 'my film.mkv'; video.write_bytes(b'video')
     track = SubtitleTrack(3, 'subrip', 'eng', language='en')
@@ -48,13 +53,121 @@ def test_pgs_and_vobsub_are_forwarded_to_ocr(tmp_path, monkeypatch):
         out = tempdir / 'ocr.srt'; out.write_text('1\n00:00:00,000 --> 00:00:01,000\nhello\n')
         return out
     monkeypatch.setattr('subextractor.extract._run', fake_run)
-    monkeypatch.setattr('subextractor.extract._ocr_with_pgsrip', fake_ocr)
+    monkeypatch.setattr('subextractor.extract._ocr_in_subprocess', fake_ocr)
     for codec in ('hdmv_pgs_subtitle', 'dvd_subtitle'):
         track = SubtitleTrack(2, codec, 'eng', language='en', image_based=True, mkv_track_id=2)
         result = extract_track(video, track, overwrite=True)
         assert result.exists()
     assert sum(1 for c in calls if c[0] == 'mkvextract') == 2
     assert sum(1 for c in calls if c[0] == 'mkvextract') == 2
+
+@pytest.mark.parametrize("codec", ["hdmv_pgs_subtitle", "dvd_subtitle"])
+@pytest.mark.parametrize("ocr_fails", [False, True])
+def test_image_extraction_uses_system_temp_directory(tmp_path, monkeypatch, codec, ocr_fails):
+    import os
+    import tempfile
+
+    media = tmp_path / "media"
+    media.mkdir()
+    system_temp = tmp_path / "container-tmp"
+    system_temp.mkdir()
+    monkeypatch.setattr(tempfile, "tempdir", str(system_temp))
+    video = media / "movie.mkv"
+    video.write_bytes(b"video")
+    track = SubtitleTrack(2, codec, "eng", language="en", image_based=True, mkv_track_id=2)
+    real_replace = os.replace
+
+    def replace_within_filesystem(source, destination):
+        source, destination = Path(source), Path(destination)
+        assert source.parent == destination.parent
+        real_replace(source, destination)
+
+    def fake_extract(video, track, raw, mkvextract):
+        assert raw.parent.parent == system_temp
+        assert not list(media.glob(".subextractor-*"))
+        raw.write_bytes(b"raw")
+
+    def fake_ocr(raw, tempdir, language, reporter):
+        assert raw.parent == tempdir
+        assert tempdir.parent == system_temp
+        if ocr_fails:
+            raise RuntimeError("OCR failed")
+        result = tempdir / "ocr.srt"
+        result.write_text("converted subtitle")
+        return result
+
+    monkeypatch.setattr("subextractor.extract.os.replace", replace_within_filesystem)
+    monkeypatch.setattr("subextractor.extract._mkvextract_track", fake_extract)
+    monkeypatch.setattr("subextractor.extract._ocr_in_subprocess", fake_ocr)
+
+    if ocr_fails:
+        with pytest.raises(RuntimeError, match="OCR failed"):
+            extract_track(video, track)
+        assert not (media / "movie.en.srt").exists()
+    else:
+        assert extract_track(video, track).read_text() == "converted subtitle"
+    assert not list(media.glob(".subextractor-*"))
+    assert not list(system_temp.iterdir())
+
+def test_failed_final_copy_cleans_up_and_preserves_existing_output(tmp_path, monkeypatch):
+    video = tmp_path / "movie.mkv"
+    video.write_bytes(b"video")
+    destination = tmp_path / "movie.en.srt"
+    destination.write_text("previous")
+    track = SubtitleTrack(2, "subrip", "eng", language="en")
+
+    def fake_run(cmd, **kwargs):
+        Path(cmd[-1]).write_text("new subtitle")
+        return subprocess.CompletedProcess(cmd, 0, "", "")
+
+    def failed_copy(source, output):
+        output.write(b"partial")
+        raise OSError("copy failed")
+
+    monkeypatch.setattr("subextractor.extract._run", fake_run)
+    monkeypatch.setattr("subextractor.extract.shutil.copyfileobj", failed_copy)
+    with pytest.raises(OSError, match="copy failed"):
+        extract_track(video, track, overwrite=True)
+    assert destination.read_text() == "previous"
+    assert not list(tmp_path.glob(".subextractor-*"))
+
+def test_ocr_worker_returns_output_from_separate_process(tmp_path, monkeypatch):
+    import os
+    from subextractor.extract import _ocr_in_subprocess
+
+    fake_package = tmp_path / "fake-packages"
+    package = fake_package / "pgsrip"
+    writers = package / "writers"
+    writers.mkdir(parents=True)
+    (writers / "__init__.py").write_text("")
+    (writers / "srt.py").write_text("class SrtWriter: pass\n")
+    (package / "__init__.py").write_text("""
+import os
+from pathlib import Path
+from types import SimpleNamespace
+
+class Options:
+    def __init__(self, **kwargs): pass
+class Subtitle:
+    def output_path(self, writer):
+        return Path(os.environ["TMPDIR"]) / "converted.srt"
+subtitle = Subtitle()
+def scan(path, options):
+    return SimpleNamespace(media=[SimpleNamespace(subtitles=lambda options: [subtitle])])
+def pending(subtitles, options): return subtitles
+def prepare(subtitles, options, reporter): pass
+def rip(subtitle, options):
+    subtitle.output_path(None).write_text("converted subtitle")
+    return True
+""")
+    monkeypatch.setenv("PYTHONPATH", str(fake_package) + os.pathsep + os.environ.get("PYTHONPATH", ""))
+    source = tmp_path / "source.en.sup"
+    source.write_bytes(b"image subtitle")
+
+    result = _ocr_in_subprocess(source, tmp_path, "en")
+
+    assert result == tmp_path / "converted.srt"
+    assert result.read_text() == "converted subtitle"
 
 def test_dry_run_does_not_create_files(tmp_path, monkeypatch):
     video = tmp_path / 'movie.mkv'; video.write_bytes(b'video')
@@ -94,6 +207,13 @@ def test_error_counts_and_exit_code(tmp_path, monkeypatch):
     monkeypatch.setattr('subextractor.cli.shutil.which', lambda x: '/bin/' + x)
     monkeypatch.setattr('subextractor.cli.probe_video', lambda *a: (_ for _ in ()).throw(RuntimeError('probe failed')))
     assert main([str(video)]) == 1
+
+def test_scan_lock_error_is_reported(tmp_path, monkeypatch, caplog):
+    from subextractor.cli import main
+    monkeypatch.setattr("subextractor.cli.LOCK_PATH", tmp_path / "missing" / "scan.lock")
+    monkeypatch.setattr("subextractor.cli._configure_logging", lambda level: None)
+    assert main([str(tmp_path)]) == 2
+    assert "Unable to acquire the scan lock" in caplog.text
 
 def test_mkvtoolnix_is_optional_at_startup(tmp_path, monkeypatch):
     from subextractor.cli import main
