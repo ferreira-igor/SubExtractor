@@ -90,6 +90,22 @@ def test_error_counts_and_exit_code(tmp_path, monkeypatch):
     monkeypatch.setattr('subextractor.cli.probe_video', lambda *a: (_ for _ in ()).throw(RuntimeError('probe failed')))
     assert main([str(video)]) == 1
 
+def test_mkvtoolnix_is_optional_at_startup(tmp_path, monkeypatch):
+    from subextractor.cli import main
+    video = tmp_path / 'movie.mkv'
+    video.write_bytes(b'video')
+    checked = []
+
+    def which(binary):
+        checked.append(binary)
+        return '/bin/' + binary
+
+    monkeypatch.setattr('subextractor.cli.shutil.which', which)
+    monkeypatch.setattr('subextractor.cli.probe_video', lambda *args: [])
+
+    assert main([str(video)]) == 0
+    assert checked == ['ffmpeg', 'ffprobe']
+
 def test_synthetic_ffmpeg_text_roundtrip(tmp_path):
     import shutil
     if not shutil.which('ffmpeg') or not shutil.which('ffprobe'):
