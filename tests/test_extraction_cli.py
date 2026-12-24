@@ -65,6 +65,24 @@ def test_dry_run_does_not_create_files(tmp_path, monkeypatch):
     assert summary.skipped == 1
     assert not (tmp_path / 'movie.en.srt').exists()
 
+def test_generic_language_skips_tracks_when_regional_sidecar_exists(tmp_path, monkeypatch):
+    video = tmp_path / 'movie.mkv'
+    video.write_bytes(b'video')
+    existing = tmp_path / 'movie.pt-BR.srt'
+    existing.write_text('existing subtitle')
+    tracks = [
+        SubtitleTrack(0, 'subrip', 'por', language='pt'),
+        SubtitleTrack(1, 'subrip', 'por-BR', language='pt-BR'),
+        SubtitleTrack(2, 'subrip', 'por-PT', language='pt-PT'),
+    ]
+    monkeypatch.setattr('subextractor.cli.probe_video', lambda *args: tracks)
+    args = build_parser().parse_args([str(video), '--languages', 'pt', '--dry-run'])
+
+    summary = run(args)
+
+    assert summary.skipped == 3
+    assert all(result.output == existing for result in summary.results)
+
 def test_error_counts_and_exit_code(tmp_path, monkeypatch):
     from subextractor.cli import main
     video = tmp_path / 'movie.mkv'; video.write_bytes(b'video')

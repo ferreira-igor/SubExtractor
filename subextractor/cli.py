@@ -53,7 +53,9 @@ def build_parser() -> argparse.ArgumentParser:
     parser.add_argument("--unknown-language", choices=("ignore", "extract"), default=os.getenv("SUBEXTRACTOR_UNKNOWN_LANGUAGE", "ignore"), help="how to handle unknown languages")
     parser.add_argument("--overwrite", action="store_true", default=_env_bool("SUBEXTRACTOR_OVERWRITE", False), help="overwrite existing output files")
     parser.add_argument("--dry-run", action="store_true", default=_env_bool("SUBEXTRACTOR_DRY_RUN", False), help="analyze and report decisions without creating files")
-    parser.add_argument("--log-level", choices=("DEBUG", "INFO", "WARNING", "ERROR"), default=os.getenv("SUBEXTRACTOR_LOG_LEVEL", "INFO").upper())
+    env_log_level = os.getenv("SUBEXTRACTOR_LOG_LEVEL", "INFO").upper()
+    log_level = env_log_level if env_log_level in {"DEBUG", "INFO", "WARNING", "ERROR"} else "INFO"
+    parser.add_argument("--log-level", choices=("DEBUG", "INFO", "WARNING", "ERROR"), default=log_level)
     parser.add_argument("--ffmpeg", default="ffmpeg")
     parser.add_argument("--ffprobe", default="ffprobe")
     parser.add_argument("--mkvextract", default="mkvextract")
@@ -185,7 +187,14 @@ def run(args: argparse.Namespace) -> RunSummary:
             target = output_path(video, language, track.sdh, track.forced, extension)
 
             if not args.overwrite:
-                existing = existing_sidecar(video, language, track.sdh, track.forced)
+                generic_languages = {
+                    item.split("-", 1)[0]
+                    for item in filters.languages or []
+                    if "-" not in item
+                }
+                existing = existing_sidecar(
+                    video, language, track.sdh, track.forced, generic_languages
+                )
                 if existing:
                     LOG.info("SKIPPED — a matching subtitle already exists: %s", existing.name)
                     summary.skipped += 1
@@ -227,8 +236,6 @@ def main(argv: list[str] | None = None) -> int:
     _configure_logging(args.log_level)
 
     required = [args.ffprobe] if args.dry_run else [args.ffmpeg, args.ffprobe]
-    if not args.dry_run and args.input.suffix.lower() in {".mkv", ".mks"}:
-        required.extend([args.mkvmerge, args.mkvextract])
     for binary in dict.fromkeys(required):
         if shutil.which(binary) is None:
             LOG.error("Required executable not found in PATH: %s", binary)
