@@ -65,6 +65,11 @@ def test_dry_run_does_not_create_files(tmp_path, monkeypatch):
     assert summary.skipped == 1
     assert not (tmp_path / 'movie.en.srt').exists()
 
+def test_invalid_log_level_environment_defaults_to_info(monkeypatch):
+    monkeypatch.setenv('SUBEXTRACTOR_LOG_LEVEL', 'verbose')
+    args = build_parser().parse_args(['movie.mkv'])
+    assert args.log_level == 'INFO'
+
 def test_generic_language_skips_tracks_when_regional_sidecar_exists(tmp_path, monkeypatch):
     video = tmp_path / 'movie.mkv'
     video.write_bytes(b'video')
