@@ -202,6 +202,32 @@ def run(args: argparse.Namespace) -> RunSummary:
             LOG.info("No tracks match the configured filters.")
             continue
 
+        requested = set(filters.languages or [])
+        generic_languages = {language for language in requested if "-" not in language}
+        available_languages = {track.language for track in chosen}
+        existing_by_track: dict[int, Path | None] = {}
+        if not args.overwrite:
+            for track in chosen:
+                language = track.language or "und"
+                base = language.split("-", 1)[0]
+                # An explicitly requested variant must match its own sidecar.
+                generic_match = {base} if base in generic_languages and language not in requested else set()
+                if language == base and base in generic_languages:
+                    generic_match = {base}
+                existing = existing_sidecar(video, language, track.sdh, track.forced, generic_match)
+                if not existing and language == base and base not in generic_languages:
+                    missing_variants = {
+                        item for item in requested
+                        if item.startswith(base + "-") and item not in available_languages
+                    }
+                    variant_sidecars = [
+                        existing_sidecar(video, item, track.sdh, track.forced)
+                        for item in missing_variants
+                    ]
+                    if variant_sidecars and all(variant_sidecars):
+                        existing = variant_sidecars[0]
+                existing_by_track[id(track)] = existing
+
         for track_number, track in enumerate(chosen, start=1):
             LOG.info(SEPARATOR)
             LOG.info(" SELECTED TRACK %d/%d — %s", track_number, len(chosen), _track_description(track))
@@ -215,19 +241,20 @@ def run(args: argparse.Namespace) -> RunSummary:
             target = output_path(video, language, track.sdh, track.forced, extension)
 
             if not args.overwrite:
-                generic_languages = {
-                    item.split("-", 1)[0]
-                    for item in filters.languages or []
-                    if "-" not in item
-                }
-                existing = existing_sidecar(
-                    video, language, track.sdh, track.forced, generic_languages
-                )
+                existing = existing_by_track[id(track)]
                 if existing:
                     LOG.info("SKIPPED — a matching subtitle already exists: %s", existing.name)
                     summary.skipped += 1
                     summary.results.append(ExtractionResult(video, track, existing, "skipped", "existing sidecar"))
                     continue
+
+            if "-" not in language and language not in requested:
+                fallback_for = sorted(
+                    item for item in requested
+                    if item.startswith(language + "-") and item not in available_languages
+                )
+                if fallback_for:
+                    LOG.info("Using generic %s track as fallback for: %s", language, ", ".join(fallback_for))
 
             if args.dry_run:
                 LOG.info("DRY RUN — would extract to: %s", target.name)

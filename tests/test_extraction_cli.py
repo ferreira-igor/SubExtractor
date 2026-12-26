@@ -209,6 +209,91 @@ def test_generic_language_skips_tracks_when_regional_sidecar_exists(tmp_path, mo
     assert summary.skipped == 3
     assert all(result.output == existing for result in summary.results)
 
+@pytest.mark.parametrize(
+    "requested,available,existing,expected",
+    [
+        ("pt", ["pt", "pt-BR", "pt-PT"], [], ["pt", "pt-BR", "pt-PT"]),
+        ("pt", ["pt", "pt-BR", "pt-PT"], ["pt"], []),
+        ("pt", ["pt", "pt-BR", "pt-PT"], ["pt-BR"], []),
+        ("pt-BR", ["pt", "pt-BR"], ["pt"], ["pt-BR"]),
+        ("pt-BR", ["pt", "pt-BR"], [], ["pt-BR"]),
+        ("pt-BR", ["pt", "pt-PT"], [], ["pt"]),
+        ("pt-BR", ["pt-PT"], [], []),
+        ("pt-BR", ["pt"], ["pt-BR"], []),
+        ("pt-BR", ["pt"], ["pt"], []),
+        ("pt,pt-BR", ["pt", "pt-BR", "pt-PT"], ["pt"], ["pt-BR"]),
+        ("pt,pt-BR", ["pt", "pt-BR", "pt-PT"], [], ["pt", "pt-BR", "pt-PT"]),
+        ("pt-BR,pt-PT", ["pt", "pt-BR"], [], ["pt", "pt-BR"]),
+        ("pt-BR,pt-PT", ["pt", "pt-BR"], ["pt-PT"], ["pt-BR"]),
+        ("en-US", ["en"], [], ["en"]),
+    ],
+)
+def test_language_requests_and_existing_sidecars(tmp_path, monkeypatch, requested, available, existing, expected):
+    video = tmp_path / "movie.mkv"
+    video.write_bytes(b"video")
+    for language in existing:
+        (tmp_path / f"movie.{language}.srt").write_text("existing")
+    tracks = [SubtitleTrack(i, "subrip", language, language=language)
+              for i, language in enumerate(available)]
+    monkeypatch.setattr("subextractor.cli.probe_video", lambda *args: tracks)
+    extracted = []
+
+    def fake_extract(video, track, **kwargs):
+        extracted.append(track.language)
+        path = video.with_name(f"{video.stem}.{track.language}.srt")
+        path.write_text("extracted")
+        return path
+
+    monkeypatch.setattr("subextractor.cli.extract_track", fake_extract)
+    args = build_parser().parse_args([str(video), "--languages", requested])
+    summary = run(args)
+
+    assert extracted == expected
+    assert summary.failed == 0
+
+def test_specific_fallback_uses_eligible_tracks_after_filters(tmp_path, monkeypatch):
+    video = tmp_path / "movie.mkv"
+    video.write_bytes(b"video")
+    tracks = [
+        SubtitleTrack(0, "subrip", "pt-BR", language="pt-BR", forced=True),
+        SubtitleTrack(1, "subrip", "pt", language="pt"),
+    ]
+    monkeypatch.setattr("subextractor.cli.probe_video", lambda *args: tracks)
+    args = build_parser().parse_args([str(video), "--languages", "pt-BR", "--no-forced", "--dry-run"])
+
+    summary = run(args)
+
+    assert [(result.status, result.output.name) for result in summary.results] == [
+        ("dry-run", "movie.pt.srt"),
+    ]
+
+def test_generic_sidecar_does_not_satisfy_different_flags(tmp_path, monkeypatch):
+    video = tmp_path / "movie.mkv"
+    video.write_bytes(b"video")
+    (tmp_path / "movie.pt.srt").write_text("ordinary")
+    track = SubtitleTrack(0, "subrip", "pt-BR", language="pt-BR", forced=True)
+    monkeypatch.setattr("subextractor.cli.probe_video", lambda *args: [track])
+    args = build_parser().parse_args([str(video), "--languages", "pt", "--dry-run"])
+
+    summary = run(args)
+
+    assert [(result.status, result.output.name) for result in summary.results] == [
+        ("dry-run", "movie.pt-BR.forced.srt"),
+    ]
+
+def test_generic_overwrite_does_not_skip_existing_variants(tmp_path, monkeypatch):
+    video = tmp_path / "movie.mkv"
+    video.write_bytes(b"video")
+    (tmp_path / "movie.pt.srt").write_text("existing")
+    tracks = [SubtitleTrack(i, "subrip", language, language=language)
+              for i, language in enumerate(["pt", "pt-BR"])]
+    monkeypatch.setattr("subextractor.cli.probe_video", lambda *args: tracks)
+    args = build_parser().parse_args([str(video), "--languages", "pt", "--overwrite", "--dry-run"])
+
+    summary = run(args)
+
+    assert [result.status for result in summary.results] == ["dry-run", "dry-run"]
+
 def test_error_counts_and_exit_code(tmp_path, monkeypatch):
     from subextractor.cli import main
     video = tmp_path / 'movie.mkv'; video.write_bytes(b'video')
