@@ -37,6 +37,14 @@ def test_failed_extraction_keeps_old_file(tmp_path, monkeypatch):
     assert dest.read_text() == 'previous'
     assert not list(tmp_path.glob('.subextractor-*'))
 
+def test_unknown_codec_is_not_extracted(tmp_path):
+    video = tmp_path / "movie.mkv"
+    video.write_bytes(b"video")
+    track = SubtitleTrack(0, "unknown", "eng", language="en")
+    with pytest.raises(RuntimeError, match="codec is unknown"):
+        extract_track(video, track)
+    assert not list(tmp_path.glob("*.srt"))
+
 def test_pgs_and_vobsub_are_forwarded_to_ocr(tmp_path, monkeypatch):
     video = tmp_path / 'movie.mkv'; video.write_bytes(b'video')
     calls = []
@@ -300,6 +308,62 @@ def test_mkvmerge_is_primary_source_for_matroska_metadata(tmp_path, monkeypatch)
     assert tracks[0].language == "pt-BR"
     assert tracks[0].title == "Brasil"
     assert tracks[0].default is True
+
+
+@pytest.mark.parametrize("ffprobe_available", [True, False])
+def test_substationalpha_codec_id_selects_and_extracts_dialogue(tmp_path, monkeypatch, ffprobe_available):
+    import json
+    from subextractor.probe import probe_video
+    from subextractor.selection import Filters, select_tracks
+
+    video = tmp_path / "movie.mkv"
+    video.write_bytes(b"video")
+    mkv_tracks = [
+        {"id": 3, "type": "subtitles", "codec": "SubStationAlpha",
+         "properties": {"codec_id": "S_TEXT/ASS", "language": "eng", "track_name": "Signs@EMBER"}},
+        {"id": 4, "type": "subtitles", "codec": "SubStationAlpha",
+         "properties": {"codec_id": "S_TEXT/ASS", "language": "eng", "track_name": "Dialogue@NF"}},
+    ]
+    streams = [
+        {"index": 3, "codec_type": "subtitle", "codec_name": "ass",
+         "tags": {"language": "eng", "title": "Signs@EMBER"}},
+        {"index": 4, "codec_type": "subtitle", "codec_name": "ass",
+         "tags": {"language": "eng", "title": "Dialogue@NF"}},
+    ]
+
+    def fake_probe(cmd, **kwargs):
+        if cmd[0] == "mkvmerge":
+            return subprocess.CompletedProcess(cmd, 0, json.dumps({"tracks": mkv_tracks}), "")
+        if not ffprobe_available:
+            raise FileNotFoundError("ffprobe")
+        return subprocess.CompletedProcess(cmd, 0, json.dumps({"streams": streams}), "")
+
+    def fake_extract(cmd, **kwargs):
+        assert cmd[0] == "mkvextract"
+        assert cmd[-1].startswith("4:")
+        Path(cmd[-1].split(":", 1)[1]).write_text("[Events]\nDialogue")
+        return subprocess.CompletedProcess(cmd, 0, "", "")
+
+    monkeypatch.setattr("subextractor.probe.subprocess.run", fake_probe)
+    monkeypatch.setattr("subextractor.extract._run", fake_extract)
+    tracks = probe_video(video)
+    chosen = select_tracks(tracks, Filters(languages=["en"]))
+
+    assert len(chosen) == 1
+    assert chosen[0].mkv_track_id == 4
+    assert chosen[0].codec == "ass"
+    assert chosen[0].image_based is False
+    assert chosen[0].stream_index == (4 if ffprobe_available else None)
+    assert extract_track(video, chosen[0]).name == "movie.en.ass"
+
+
+def test_substationalpha_codec_id_distinguishes_ssa():
+    from subextractor.probe import _track_from_metadata
+
+    track = _track_from_metadata({}, {"id": 4, "codec": "SubStationAlpha",
+                                      "properties": {"codec_id": "S_TEXT/SSA"}}, 0)
+    assert track.codec == "ssa"
+    assert track.image_based is False
 
 
 def test_probe_matches_matroska_tracks_by_metadata_not_position(tmp_path, monkeypatch):

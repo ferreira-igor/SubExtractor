@@ -167,6 +167,8 @@ def extract_track(
     mkvextract: str = "mkvextract",
     reporter: Callable[[str], None] | None = None,
 ) -> Path:
+    if not track.codec or track.codec.strip().lower() in {"", "unknown"}:
+        raise RuntimeError("subtitle codec is unknown and cannot be extracted safely")
     language = track.language or "und"
     extension = "srt" if track.image_based else TEXT_EXTENSIONS.get(track.codec, "srt")
     destination = output_path(video, language, track.sdh, track.forced, extension)
