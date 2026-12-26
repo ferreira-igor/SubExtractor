@@ -16,6 +16,14 @@ MKV_CODEC_MAP = {
     "hdmv pgs subtitles": "hdmv_pgs_subtitle", "vobsub": "dvd_subtitle",
     "dvd subtitles": "dvd_subtitle", "utf-8": "subrip", "utf8": "subrip",
 }
+MKV_CODEC_ID_MAP = {"s_text/ass": "ass", "s_text/ssa": "ssa"}
+
+
+def _mkv_codec(mkv: dict) -> str:
+    props = mkv.get("properties") or {}
+    codec_id = str(props.get("codec_id") or "").strip().lower()
+    name = str(mkv.get("codec") or "").strip().lower()
+    return MKV_CODEC_ID_MAP.get(codec_id) or MKV_CODEC_MAP.get(name, "")
 
 
 def _run_json(cmd: list[str]) -> dict:
@@ -27,8 +35,7 @@ def _track_from_metadata(stream: dict, mkv: dict | None, ordinal: int) -> Subtit
     props = (mkv or {}).get("properties") or {}
     tags = stream.get("tags") or {}
     disp = stream.get("disposition") or {}
-    mkv_codec = str((mkv or {}).get("codec", "")).strip().lower()
-    codec = str(MKV_CODEC_MAP.get(mkv_codec) or stream.get("codec_name") or "unknown").lower()
+    codec = str(_mkv_codec(mkv or {}) or stream.get("codec_name") or "unknown").lower()
     title = str(props.get("track_name") or tags.get("title") or "")
     # Preserve both the container language code (e.g. por) and BCP 47 tag
     # (e.g. pt-BR). The latter is preferred for normalization when present.
@@ -64,9 +71,8 @@ def _metadata_matches(mkv: dict, stream: dict) -> bool:
     props = mkv.get("properties") or {}
     tags = stream.get("tags") or {}
 
-    mkv_codec = str(mkv.get("codec", "")).strip().lower()
+    mkv_codec = _mkv_codec(mkv) or str(mkv.get("codec") or "").strip().lower()
     stream_codec = str(stream.get("codec_name", "")).strip().lower()
-    mkv_codec = MKV_CODEC_MAP.get(mkv_codec, mkv_codec)
     if mkv_codec and stream_codec and mkv_codec != stream_codec:
         return False
 

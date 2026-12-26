@@ -23,6 +23,9 @@ def select_tracks(tracks: list[SubtitleTrack], filters: Filters) -> list[Subtitl
     eligible: list[SubtitleTrack] = []
     for track in tracks:
         track.selected = False
+        if not track.codec or track.codec.strip().lower() in {"", "unknown"}:
+            track.decision = "skipped: unknown subtitle codec"
+            continue
         if track.language is None:
             if filters.unknown_language == "ignore":
                 track.decision = "skipped: unknown language"

@@ -96,3 +96,9 @@ def test_unknown_language_mode():
     assert not select_tracks([track], Filters(unknown_language='ignore'))
     track = t(0, lang=None)
     assert select_tracks([track], Filters(unknown_language='extract'))[0].language == 'und'
+
+def test_unknown_codec_is_ignored():
+    track = t(0, lang='eng', codec='unknown')
+    selected = select_tracks([track], Filters(languages=['en']))
+    assert selected == []
+    assert track.decision == 'skipped: unknown subtitle codec'
