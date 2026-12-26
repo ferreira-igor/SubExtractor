@@ -31,11 +31,6 @@ def select_tracks(tracks: list[SubtitleTrack], filters: Filters) -> list[Subtitl
                 track.decision = "skipped: unknown language"
                 continue
             track.language = "und"
-        if filters.languages and track.language not in filters.languages:
-            # Generic language filters also match regional variants (pt matches pt-BR and pt-PT).
-            if not any(track.language.startswith(lang + "-") for lang in filters.languages):
-                track.decision = f"skipped: language {track.language} does not match the filter"
-                continue
         if track.forced and not filters.include_forced:
             track.decision = "skipped: forced tracks are disabled"; continue
         if track.sdh and not filters.include_sdh:
@@ -47,6 +42,26 @@ def select_tracks(tracks: list[SubtitleTrack], filters: Filters) -> list[Subtitl
         if filters.exclude_signs and track.signs:
             track.decision = "skipped: signs/songs/lyrics/karaoke track"; continue
         eligible.append(track)
+
+    if filters.languages:
+        requested = set(filters.languages)
+        available = {track.language for track in eligible}
+        fallback_bases = {
+            language.split("-", 1)[0]
+            for language in requested
+            if "-" in language and language not in available
+        }
+        matching = []
+        for track in eligible:
+            language = track.language or "und"
+            base = language.split("-", 1)[0]
+            if (language in requested
+                    or ("-" in language and base in requested)
+                    or (language == base and base in fallback_bases)):
+                matching.append(track)
+            else:
+                track.decision = f"skipped: language {language} does not match the filter"
+        eligible = matching
 
     # Keep regional languages distinct. Generic language tracks are separate from region-specific ones.
     groups: dict[str, list[SubtitleTrack]] = {}
