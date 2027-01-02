@@ -1,0 +1,7 @@
+**
+!Dockerfile
+!requirements.txt
+!subextractor.py
+!subextractor/
+subextractor/**
+!subextractor/*.py

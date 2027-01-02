@@ -199,6 +199,8 @@ The Compose service builds the image from the included `Dockerfile` or pulls it 
 ghcr.io/ferreira-igor/subextractor
 ```
 
+The Docker build context is restricted by `.dockerignore` to the Dockerfile, Python dependency list, entry point, and top-level package modules. Update the allowlist if the image needs additional files or subpackages.
+
 The GitHub Actions workflow runs Python compilation, unit tests, and dependency checks before building the image. It builds `linux/amd64` and `linux/arm64`. Pull requests build without publishing. Pushes to the default branch publish `latest`, `main`, and a commit-SHA tag; Git tags publish their corresponding version tag. A manual workflow run also builds and publishes.
 
 ## Permissions
