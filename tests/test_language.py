@@ -19,5 +19,9 @@ class LanguageTests(unittest.TestCase):
             [],
         )
 
+    def test_regional_fallback_is_case_insensitive(self):
+        items = [{"language": "pt-PT"}, {"language": "pt"}]
+        self.assertEqual(select_language_candidates(items, ["PT-BR"]), [items[1]])
+
 if __name__ == "__main__":
     unittest.main()

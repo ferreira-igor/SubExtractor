@@ -40,7 +40,7 @@ def env_bool(name: str, default: bool = False) -> bool:
 def build_command() -> list[str]:
     command = [sys.executable, "/app/subextractor.py", str(MEDIA_DIR)]
 
-    languages = os.getenv("LANGS", "en-US,pt-BR").strip()
+    languages = os.getenv("LANGS", "en,pt-BR").strip()
     if languages:
         # Reuse the CLI's language-tag validation so bad configuration fails
         # during scheduler startup instead of repeating a failed daily scan.

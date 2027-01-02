@@ -141,12 +141,12 @@ def probe_file(path: Path, alternatives: bool):
         ):
             try:
                 ff_probe = probe_ffprobe(path)
+                ff_tracks = ffprobe_tracks(ff_probe)
             except ToolError as ff_error:
                 return container, native, [], (
                     "mkvmerge omitted subtitle codec metadata or found no subtitle "
                     f"tracks, and FFprobe failed: {ff_error}"
                 )
-            ff_tracks = ffprobe_tracks(ff_probe)
             if tracks and len(ff_tracks) < len(tracks):
                 return container, native, [], (
                     "mkvmerge omitted subtitle codec metadata; FFprobe reported "
@@ -215,7 +215,6 @@ def main(argv: list[str] | None = None) -> int:
         unsupported=0, ocr_unavailable=0, failed=0,
     )
     missing_ocr_dependency = False
-    extracted_subtitles: list[tuple[str, str]] = []
     with tempfile.TemporaryDirectory(prefix="subextractor-") as work:
         workdir = Path(work)
         for number, media in enumerate(files, 1):
@@ -227,7 +226,7 @@ def main(argv: list[str] | None = None) -> int:
                 if probe_method == "alternative format support is disabled":
                     LOG.info("CONTAINER: %s", container)
                     LOG.info("RESULT: ignored — %s (use --support-alternative-formats).", probe_method)
-                elif probe_method.startswith("mkvmerge omitted subtitle codec metadata"):
+                elif probe_method not in {"mkvmerge", "ffmpeg"}:
                     counts["failed"] += 1
                     LOG.error("RESULT: subtitle analysis failed — %s", probe_method)
                 elif container == "unknown":
@@ -344,6 +343,7 @@ def main(argv: list[str] | None = None) -> int:
                     continue
 
             extraction_source = media
+            extracted_subtitles: list[tuple[str, str]] = []
             try:
                 if native and probe_method == "mkvmerge":
                     mapped = [(t["id"], t["mkv_codec"], out, t) for t, out in plans]
@@ -401,6 +401,10 @@ def main(argv: list[str] | None = None) -> int:
             except Exception as exc:
                 counts["failed"] += len(plans)
                 LOG.error("Alternative-container processing failed for %s: %s", media, exc)
+            if extracted_subtitles:
+                send_extraction_notifications(
+                    args.telegram_bot_token, args.telegram_chat_id, extracted_subtitles
+                )
 
     print("\n============================================================")
     print("========================== SUMMARY ========================")
@@ -411,11 +415,8 @@ def main(argv: list[str] | None = None) -> int:
     print(f"Skipped (already exist):    {counts['existing']}")
     print(f"Unsupported/unreadable:     {counts['unsupported']}")
     print(f"Skipped (OCR unavailable):  {counts['ocr_unavailable']}")
-    print(f"Extraction failures:        {counts['failed']}")
+    print(f"Analysis/extraction failures: {counts['failed']}")
     if args.dry_run: print("Mode:                       DRY RUN (no files written)")
-    send_extraction_notifications(
-        args.telegram_bot_token, args.telegram_chat_id, extracted_subtitles
-    )
     if counts["failed"]:
         return 1
     return 127 if missing_ocr_dependency else 0
