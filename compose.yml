@@ -1,0 +1,26 @@
+services:
+  subextractor:
+    container_name: subextractor
+    image: ghcr.io/ferreira-igor/subextractor:${VERSION:-latest}
+    build:
+      context: .
+      dockerfile: Dockerfile
+    user: "${PUID:-1000}:${PGID:-1000}"
+    restart: unless-stopped
+    volumes:
+      - "${MEDIA_PATH:-/mnt/media}:/media"
+    environment:
+      - "TZ=${TZ:-America/Sao_Paulo}"
+      - "SCHEDULER=${SCHEDULER:-0 5 * * *}"
+      - "STARTUP_SCAN=${STARTUP_SCAN:-1}"
+      - "LANGS=${LANGS-en-US,pt-BR}"
+      - "NO_SDH=${NO_SDH:-1}"
+      - "NO_FORCED=${NO_FORCED:-1}"
+      - "NO_COMMENTARY=${NO_COMMENTARY:-1}"
+      - "NO_OCR=${NO_OCR:-0}"
+      - "SUPPORT_ALTERNATIVE_FORMATS=${SUPPORT_ALTERNATIVE_FORMATS:-0}"
+      - "OVERWRITE=${OVERWRITE:-0}"
+      - "DRY_RUN=${DRY_RUN:-0}"
+      - "TELEGRAM_BOT_TOKEN=${TELEGRAM_BOT_TOKEN:-}"
+      - "TELEGRAM_CHAT_ID=${TELEGRAM_CHAT_ID:-}"
+    init: true

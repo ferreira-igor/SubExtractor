@@ -1,0 +1,5 @@
+# Cron expression parsing for the in-container Python scheduler.
+croniter>=6.0.0
+
+# Required only for OCR of PGS/VobSub image subtitles.
+pgsrip>=0.4.0
