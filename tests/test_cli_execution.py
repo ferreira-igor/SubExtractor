@@ -80,9 +80,11 @@ class CliExtractionTests(unittest.TestCase):
                        side_effect=AssertionError("OCR must not be checked in dry-run")), \
                  patch("subextractor.cli.publish_subtitle",
                        side_effect=AssertionError("dry-run must not extract")), \
+                 patch("subextractor.cli.send_extraction_notifications") as notify, \
                  contextlib.redirect_stdout(io.StringIO()):
                 result = main([str(media), "--dry-run"])
             self.assertEqual(result, 0)
+            notify.assert_not_called()
 
     def test_broken_symlink_output_is_skipped_without_overwrite(self):
         with tempfile.TemporaryDirectory() as temp:
@@ -193,6 +195,89 @@ class CliExtractionTests(unittest.TestCase):
         notify.assert_called_once_with(
             "bot-token", "chat-id", [("movie.mkv", "movie.en-US.srt")]
         )
+
+    def test_notifies_after_each_file_with_only_successful_subtitles(self):
+        tracks = [
+            {
+                "id": 1, "codec": "S_TEXT/UTF8", "language": "eng",
+                "ietf": "en-US", "title": "English", "forced_flag": False,
+                "sdh_flag": False, "commentary_flag": False,
+            },
+            {
+                "id": 2, "codec": "S_TEXT/UTF8", "language": "eng",
+                "ietf": "en-US", "title": "English Forced", "forced_flag": True,
+                "sdh_flag": False, "commentary_flag": False,
+            },
+        ]
+        events = []
+
+        def publish(source, track_id, output, codec, overwrite=False, **kwargs):
+            events.append(("extract", source.name, track_id))
+            if source.name == "c.mkv" or (source.name == "b.mkv" and track_id == 1):
+                raise RuntimeError("extraction failed")
+
+        def send(token, chat_id, message):
+            events.append(("notify", token, chat_id, message))
+
+        with tempfile.TemporaryDirectory() as temp:
+            root = Path(temp)
+            for name in ("a.mkv", "b.mkv", "c.mkv"):
+                (root / name).touch()
+            with patch("subextractor.cli.shutil.which", return_value="/usr/bin/tool"), \
+                 patch("subextractor.cli.probe_file",
+                       return_value=("Matroska", True, tracks, "mkvmerge")), \
+                 patch("subextractor.cli.publish_subtitle", side_effect=publish), \
+                 patch("subextractor.telegram._send_message", side_effect=send), \
+                 contextlib.redirect_stdout(io.StringIO()):
+                result = main([
+                    str(root), "--telegram-bot-token", "bot-token",
+                    "--telegram-chat-id", "chat-id",
+                ])
+
+        self.assertEqual(result, 1)
+        self.assertEqual(
+            [(event[0], event[1] if event[0] == "extract" else None) for event in events],
+            [("extract", "a.mkv"), ("extract", "a.mkv"), ("notify", None),
+             ("extract", "b.mkv"), ("extract", "b.mkv"), ("notify", None),
+             ("extract", "c.mkv"), ("extract", "c.mkv")],
+        )
+        messages = [event[3] for event in events if event[0] == "notify"]
+        self.assertTrue(all(event[1:3] == ("bot-token", "chat-id")
+                            for event in events if event[0] == "notify"))
+        self.assertIn("a.en-US.srt", messages[0])
+        self.assertIn("a.en-US.forced.srt", messages[0])
+        self.assertNotIn("b.mkv", messages[0])
+        self.assertIn("b.en-US.forced.srt", messages[1])
+        self.assertNotIn("b.en-US.srt", messages[1])
+        self.assertNotIn("a.mkv", messages[1])
+
+    def test_failed_notification_does_not_prevent_later_files(self):
+        track = {
+            "id": 1, "codec": "S_TEXT/UTF8", "language": "eng",
+            "ietf": "en-US", "title": "English", "forced_flag": False,
+            "sdh_flag": False, "commentary_flag": False,
+        }
+        with tempfile.TemporaryDirectory() as temp:
+            root = Path(temp)
+            for name in ("a.mkv", "b.mkv"):
+                (root / name).touch()
+            with patch("subextractor.cli.shutil.which", return_value="/usr/bin/tool"), \
+                 patch("subextractor.cli.probe_file",
+                       return_value=("Matroska", True, [track], "mkvmerge")), \
+                 patch("subextractor.cli.publish_subtitle") as publish, \
+                 patch("subextractor.telegram._send_message",
+                       side_effect=[RuntimeError("unavailable"), None]) as send, \
+                 self.assertLogs("subextractor.telegram", level="WARNING"), \
+                 contextlib.redirect_stdout(io.StringIO()):
+                result = main([
+                    str(root), "--telegram-bot-token", "bot-token",
+                    "--telegram-chat-id", "chat-id",
+                ])
+
+        self.assertEqual(result, 0)
+        self.assertEqual(publish.call_count, 2)
+        self.assertEqual(send.call_count, 2)
+        self.assertIn("b.mkv", send.call_args.args[2])
 
 
 if __name__ == "__main__":

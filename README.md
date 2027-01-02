@@ -16,7 +16,7 @@ The Python application supports Matroska/WebM natively through MKVToolNix. Optio
 - Temporary extraction, OCR, and remux files kept under the system temporary directory (inside Docker, `/tmp`).
 - Final subtitle files published only after successful extraction/conversion.
 - Scheduled Docker scans, with an optional scan at container startup.
-- Optional Telegram notifications listing subtitles successfully extracted during each scan.
+- Optional Telegram notifications listing subtitles successfully extracted for each media file.
 
 ## Requirements
 
@@ -70,6 +70,8 @@ python3 subextractor.py --version
 Without `--support-alternative-formats`, directory scans include `.mkv` and `.webm` files. With the option enabled, directory scans include a broader set of common video/container extensions and skip sidecars such as `.srt` and `.nfo`. A file passed directly on the command line is analyzed regardless of its extension, which allows less common containers to be tested explicitly.
 
 When MKVToolNix recognizes an alternative container and provides complete subtitle codec metadata, it performs the temporary remux. FFmpeg/FFprobe are used when MKVToolNix cannot analyze the file or omits subtitle codec metadata. For MP4 `mov_text` streams, FFmpeg converts the mapped subtitle streams to SubRip during the temporary Matroska remux.
+
+If media analysis fails and no fallback succeeds, the scan continues with the remaining files and exits with a nonzero status.
 
 ### Track selection and output names
 
@@ -132,7 +134,7 @@ Copy `.env.example` to `.env` and adjust the values:
 | `TZ` | `America/Sao_Paulo` | Timezone used for scheduled runs and log timestamps. |
 | `SCHEDULER` | `0 5 * * *` | Five-field cron expression; default is daily at 05:00. |
 | `STARTUP_SCAN` | `1` | Run one scan when the container starts (`1`/`0`). |
-| `LANGS` | `en-US,pt-BR` | Comma-separated language tags. An empty value processes all languages. |
+| `LANGS` | `en,pt-BR` | Comma-separated language tags. An empty value processes all languages. `en` includes all English variants. |
 | `NO_SDH` | `1` | Ignore SDH/hearing-impaired tracks. |
 | `NO_FORCED` | `1` | Ignore forced tracks. |
 | `NO_COMMENTARY` | `1` | Ignore commentary tracks. |
@@ -147,7 +149,7 @@ Boolean environment variables accept `1`/`0`, `true`/`false`, `yes`/`no`, and `o
 
 ### Telegram notifications
 
-Telegram notifications are optional. Leave both `TELEGRAM_BOT_TOKEN` and `TELEGRAM_CHAT_ID` empty to disable them; extraction runs normally and no Telegram request is made. When both are configured, SubExtractor sends a message after the scan containing the media filename and the filename of each subtitle successfully extracted. No message is sent when the scan extracts no subtitles. Telegram delivery failures are logged as warnings and do not change the extraction result or exit code. Long extraction lists are split into multiple messages to respect Telegram's 4,096-character message limit.
+Telegram notifications are optional. Leave both `TELEGRAM_BOT_TOKEN` and `TELEGRAM_CHAT_ID` empty to disable them; extraction runs normally and no Telegram request is made. When both are configured, SubExtractor sends a notification after processing each media file with successfully extracted subtitles, listing the media filename and the successful subtitle filenames. If some tracks fail, only successful extractions are listed. No notification is sent for a file when no subtitles are extracted, including dry runs. Telegram delivery failures are logged as warnings and do not change the extraction result or exit code. Long extraction lists are split into multiple messages to respect Telegram's 4,096-character message limit.
 
 To configure Telegram:
 

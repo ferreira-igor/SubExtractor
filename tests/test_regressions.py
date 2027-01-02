@@ -177,6 +177,68 @@ class ProbeFailureAccountingTests(unittest.TestCase):
                  patch("subextractor.cli.probe_ffprobe", side_effect=ToolError("ffprobe invalid data")):
                 self.assertNotEqual(main([str(media), "--support-alternative-formats"]), 0)
 
+    def test_invalid_mkv_track_id_fails_the_scan(self):
+        from subextractor.cli import main
+        with tempfile.TemporaryDirectory() as td:
+            media = Path(td) / "broken.mkv"
+            media.touch()
+            mkv_probe = {"container": {"type": "Matroska"}, "tracks": [{
+                "type": "subtitles", "properties": {"codec_id": "S_TEXT/UTF8"}
+            }]}
+            with patch("subextractor.cli.shutil.which", return_value="/usr/bin/tool"), \
+                 patch("subextractor.cli.probe_mkvmerge", return_value=mkv_probe), \
+                 patch("subextractor.cli.publish_subtitle") as publish:
+                self.assertEqual(main([str(media)]), 1)
+            publish.assert_not_called()
+
+    def test_invalid_ffprobe_stream_index_fails_with_ffprobe_diagnostic(self):
+        from subextractor.cli import main
+        with tempfile.TemporaryDirectory() as td:
+            media = Path(td) / "broken.mp4"
+            media.touch()
+            mkv_probe = {"container": {"type": "QuickTime/MP4"}, "tracks": [{
+                "id": 2, "type": "subtitles", "properties": {}
+            }]}
+            ff_probe = {"streams": [{
+                "codec_type": "subtitle", "codec_name": "mov_text"
+            }]}
+            with patch("subextractor.cli.shutil.which", return_value="/usr/bin/tool"), \
+                 patch("subextractor.cli.probe_mkvmerge", return_value=mkv_probe), \
+                 patch("subextractor.cli.probe_ffprobe", return_value=ff_probe) as ffprobe, \
+                 self.assertLogs("subextractor", level="ERROR") as logs:
+                self.assertEqual(main([str(media), "--support-alternative-formats"]), 1)
+            self.assertEqual(ffprobe.call_count, 1)
+            self.assertIn("invalid stream index", "\n".join(logs.output))
+
+    def test_both_probes_failing_is_reported_as_a_scan_failure(self):
+        from subextractor.analyzer import ToolError
+        from subextractor.cli import main
+        with tempfile.TemporaryDirectory() as td:
+            media = Path(td) / "broken.mp4"
+            media.touch()
+            ff_probe = {"format": {"format_name": "mov,mp4"}, "streams": [{
+                "codec_type": "subtitle", "codec_name": "mov_text"
+            }]}
+            with patch("subextractor.cli.shutil.which", return_value="/usr/bin/tool"), \
+                 patch("subextractor.cli.probe_mkvmerge", side_effect=ToolError("invalid input")), \
+                 patch("subextractor.cli.probe_ffprobe", return_value=ff_probe), \
+                 self.assertLogs("subextractor", level="ERROR") as logs:
+                self.assertEqual(main([str(media), "--support-alternative-formats"]), 1)
+            self.assertIn("invalid stream index", "\n".join(logs.output))
+
+    def test_invalid_mkv_id_can_fall_back_to_ffprobe(self):
+        mkv_probe = {"container": {"type": "Matroska"}, "tracks": [{
+            "type": "subtitles", "properties": {"codec_id": "S_TEXT/UTF8"}
+        }]}
+        ff_probe = {"format": {"format_name": "matroska"}, "streams": [{
+            "index": 2, "codec_type": "subtitle", "codec_name": "subrip"
+        }]}
+        with patch("subextractor.cli.probe_mkvmerge", return_value=mkv_probe), \
+             patch("subextractor.cli.probe_ffprobe", return_value=ff_probe):
+            _, _, tracks, method = probe_file(Path("movie.mkv"), True)
+        self.assertEqual(method, "ffmpeg")
+        self.assertEqual(tracks[0]["id"], 2)
+
 
 class RealMediaIntegrationTests(unittest.TestCase):
     @unittest.skipUnless(

@@ -1,4 +1,7 @@
+import json
 import os
+import shutil
+import subprocess
 import sys
 import types
 import threading
@@ -27,6 +30,37 @@ except ModuleNotFoundError:
     sys.modules["croniter"] = croniter_module
 
 from subextractor import scheduler
+
+
+class ComposeLanguageTests(unittest.TestCase):
+    @classmethod
+    def setUpClass(cls):
+        if not shutil.which("docker") or subprocess.run(
+            ["docker", "compose", "version"], capture_output=True, check=False
+        ).returncode:
+            raise unittest.SkipTest("requires Docker Compose")
+
+    def test_language_default_empty_and_override(self):
+        compose_file = Path(__file__).resolve().parents[1] / "compose.yml"
+        with tempfile.TemporaryDirectory() as temp:
+            env_file = Path(temp) / "empty.env"
+            env_file.write_text("", encoding="utf-8")
+            for value, expected in ((None, "en,pt-BR"), ("", ""), ("fr", "fr")):
+                with self.subTest(value=value):
+                    env = os.environ.copy()
+                    env.pop("LANGS", None)
+                    if value is not None:
+                        env["LANGS"] = value
+                    result = subprocess.run(
+                        ["docker", "compose", "--env-file", str(env_file),
+                         "-f", str(compose_file), "config", "--format", "json"],
+                        cwd=temp, env=env, capture_output=True, text=True, check=True,
+                    )
+                    config = json.loads(result.stdout)
+                    self.assertEqual(
+                        config["services"]["subextractor"]["environment"]["LANGS"],
+                        expected,
+                    )
 
 
 class SchedulerTests(unittest.TestCase):
@@ -62,6 +96,11 @@ class SchedulerTests(unittest.TestCase):
         with patch.dict(os.environ, {"LANGS": ""}, clear=True):
             command = scheduler.build_command()
         self.assertNotIn("--langs", command)
+
+    def test_default_languages_include_all_english_variants(self):
+        with patch.dict(os.environ, {}, clear=True):
+            command = scheduler.build_command()
+        self.assertEqual(command[command.index("--langs") + 1], "en,pt-BR")
 
     def test_invalid_language_fails_fast(self):
         with patch.dict(os.environ, {"LANGS": "english,pt-BR"}, clear=True):
