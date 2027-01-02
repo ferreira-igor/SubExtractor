@@ -12,5 +12,12 @@ class LanguageTests(unittest.TestCase):
         items = [{"language":"pt"}, {"language":"pt-BR"}]
         self.assertEqual([x["language"] for x in select_language_candidates(items, ["pt-BR"])], ["pt-BR"])
 
+    def test_conflicting_region_is_not_used_as_regional_fallback(self):
+        items = [{"language": "pt-PT"}]
+        self.assertEqual(
+            [x["language"] for x in select_language_candidates(items, ["pt-BR"])],
+            [],
+        )
+
 if __name__ == "__main__":
     unittest.main()

@@ -110,7 +110,17 @@ def select_language_candidates(candidates: list[dict], requested: list[str]) -> 
     for req in requested:
         if "-" in req:
             exact = [c for c in candidates if c["language"].lower() == req.lower()]
-            selected.extend(exact or [c for c in candidates if c["language"].lower() == req.split("-", 1)[0]])
+            if exact:
+                selected.extend(exact)
+            else:
+                base = req.split("-", 1)[0].lower()
+                # A regional request may fall back only to a neutral base
+                # language. Never reinterpret a known conflicting region
+                # (for example pt-PT) as the requested pt-BR variant.
+                selected.extend(
+                    c for c in candidates
+                    if c["language"].lower() == base
+                )
         else:
             selected.extend(c for c in candidates if c["language"].lower() == req.lower() or c["language"].lower().startswith(req.lower() + "-"))
     seen = set()
