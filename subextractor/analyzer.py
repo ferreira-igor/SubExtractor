@@ -30,13 +30,19 @@ def run_json(command: list[str], stage: str) -> dict:
             f"{proc.returncode}: {details}"
         )
     try:
-        return json.loads(proc.stdout)
+        result = json.loads(proc.stdout)
     except json.JSONDecodeError as exc:
         details = proc.stdout.strip()[:1000] or "<empty output>"
         raise ToolError(
             f"{stage} failed: '{command[0]}' returned invalid JSON: "
             f"{exc}; output: {details}"
         ) from exc
+    if not isinstance(result, dict):
+        raise ToolError(
+            f"{stage} failed: '{command[0]}' returned a JSON "
+            f"{type(result).__name__}; expected an object"
+        )
+    return result
 
 def probe_mkvmerge(path: Path) -> dict:
     return run_json(["mkvmerge", "-J", str(path)], "MKVToolNix analysis (mkvmerge)")
@@ -53,8 +59,15 @@ def mkv_tracks(probe: dict) -> list[dict]:
         if raw.get("type") != "subtitles":
             continue
         props = raw.get("properties") or {}
+        try:
+            track_id = int(raw["id"])
+        except (KeyError, TypeError, ValueError) as exc:
+            raise ToolError(
+                "MKVToolNix analysis (mkvmerge) returned a subtitle track "
+                "with an invalid track ID"
+            ) from exc
         result.append({
-            "id": int(raw["id"]), "codec": props.get("codec_id", ""),
+            "id": track_id, "codec": props.get("codec_id", ""),
             "language": props.get("language", "und"),
             "ietf": props.get("language_ietf", ""),
             "title": props.get("track_name", ""),
@@ -73,8 +86,15 @@ def ffprobe_tracks(probe: dict) -> list[dict]:
         tags = raw.get("tags", {}) or {}
         disposition = raw.get("disposition", {}) or {}
         codec = raw.get("codec_name", "")
+        try:
+            stream_id = int(raw["index"])
+        except (KeyError, TypeError, ValueError) as exc:
+            raise ToolError(
+                "FFmpeg analysis (ffprobe) returned a subtitle stream "
+                "with an invalid stream index"
+            ) from exc
         result.append({
-            "id": int(raw["index"]), "codec": codec,
+            "id": stream_id, "codec": codec,
             "language": tags.get("language", "und"),
             "ietf": tags.get("language_ietf", ""),
             "title": tags.get("title", tags.get("handler_name", "")),

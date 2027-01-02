@@ -13,7 +13,7 @@ services:
       - "TZ=${TZ:-America/Sao_Paulo}"
       - "SCHEDULER=${SCHEDULER:-0 5 * * *}"
       - "STARTUP_SCAN=${STARTUP_SCAN:-1}"
-      - "LANGS=${LANGS-en-US,pt-BR}"
+      - "LANGS=${LANGS:-en-US,pt-BR}"
       - "NO_SDH=${NO_SDH:-1}"
       - "NO_FORCED=${NO_FORCED:-1}"
       - "NO_COMMENTARY=${NO_COMMENTARY:-1}"
